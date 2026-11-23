@@ -28,8 +28,13 @@ A reusable, template-driven Java framework for UART communication protocol simul
           |                                           |
 +---------v---------+                       +---------v---------+
 |     UartPort      |                       |     Verifier      |
-| (Loopback/Serial) |                       | (Exact/Nibble/FQCN|
-+---------+---------+                       +-------------------+
+| (Loopback/Serial) |                       | (BaseVerifier/    |
++---------+---------+                       |  Exact/Nibble/FQCN|
+          |                                 +-------------------+
++---------v---------+
+| UartByteReceiver  |
+| (per-byte timeout)|
++---------+---------+
           |
 +---------v---------+
 |  DeviceSimulator  |
@@ -38,7 +43,8 @@ A reusable, template-driven Java framework for UART communication protocol simul
           |
 +---------v---------+         +-------------------+
 |      TestLog      |         |    ResultStore    |
-| (console + files) |         | (SQLite + Latency)|
+| (console + files  |         | (SQLite + Latency |
+|  untruncated)     |         |  + test_case_id)  |
 +-------------------+         +---------+---------+
                                         |
                               +---------v---------+
@@ -51,10 +57,11 @@ A reusable, template-driven Java framework for UART communication protocol simul
 - **`FrameBuffer`**: Splits arbitrary-length payloads into fixed `arraySize` blocks for sequential transmission.
 - **`FrameCodec`**: Encodes raw payloads into framed packets (`frameStart`, `frameLength`, `checksum`, `frameEnd`) and decodes responses.
 - **`UartPort`**: Transport interface implemented by `SerialUartPort` (jSerialComm) and `LoopbackUartPort` (in-memory queues with optional baud timing).
+- **`UartByteReceiver`**: Dedicated byte receiver that obtains bytes individually from `UartPort`, applies configurable `byteTimeoutMs` and overall `timeoutMs`, and throws `UartTimeoutException` preserving partial bytes.
 - **`DeviceSimulator` & `DeviceRule`**: Simulated UART peer executing behavioral rules (`NIBBLE_SWAP`, `ECHO`, `ADD:<hex>`, `XOR:<hex>`, `FIXED:<hex>`) and configurable fault injections (`faultDelayMs`, `faultDrop`, `faultCorrupt`, `faultPartialBytes`).
-- **`Verifier`**: Pluggable verification engine supporting `EXACT_MATCH` (with `??` wildcards), `NIBBLE_SWAP`, and custom verifiers via reflection.
-- **`TestLog`**: Standardized event logger writing aligned lines to console and daily rotated log files with automatic hex truncation.
-- **`ResultStore` & `CsvExporter`**: Persists run batches to SQLite (`data/results.db`) with run IDs, latency measurements, failure diagnostics, WAL mode, and RFC 4180 CSV export.
+- **`Verifier` & `BaseVerifier`**: Verification engine with abstract base class `BaseVerifier`, built-in verifiers (`EXACT_MATCH` with `??` wildcards, `NIBBLE_SWAP`), and custom verifiers via reflection.
+- **`TestLog`**: Standardized event logger writing aligned lines to console and daily rotated log files with complete untruncated hex logging and `(TC-XX)` test case tags.
+- **`ResultStore` & `CsvExporter`**: Persists run batches to SQLite (`data/results.db`) with auto-increment ID, run IDs, `test_case_id`, latency measurements, untruncated payloads, failure diagnostics, WAL mode, built-in read-only `sql` command, and RFC 4180 CSV export.
 
 ---
 
@@ -98,15 +105,24 @@ java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar ports
 ```
 
 ### 4. Viewing Stored Results
-Displays recent test runs from the SQLite database with run ID, timestamps, hex exchanges, latency, and verdicts:
+Displays recent test runs from the SQLite database with run ID, timestamps, hex exchanges, test case IDs, latency, and verdicts:
 ```shell
 java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar results
 # Or specify database file path:
 java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar results path/to/results.db
 ```
 
-### 5. CSV Export
-Exports SQLite records to RFC 4180-compliant CSV:
+### 5. Built-in SQL Querying
+Executes read-only SQL queries (`SELECT`, `PRAGMA table_info`, `EXPLAIN`) and renders an aligned ASCII table:
+```shell
+java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar sql "SELECT id, run_id, template, array_no, test_case_id, verdict FROM results ORDER BY id DESC LIMIT 10;"
+# Or specify database file path:
+java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar sql "SELECT * FROM results" path/to/results.db
+```
+Write and DDL statements (`INSERT`, `UPDATE`, `DELETE`, `DROP`, `ALTER`, etc.) and multi-statement injection (`;`) are strictly rejected with exit code 2.
+
+### 6. CSV Export
+Exports SQLite records to RFC 4180-compliant CSV including `test_case_id`:
 ```shell
 java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar export target/report.csv
 # Or specify database file path:
@@ -115,26 +131,37 @@ java -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar export target/report.csv 
 
 ---
 
+## Inspecting Database with DB Browser for SQLite
+
+Developers can inspect the SQLite database file (`data/results.db`) using the free, open-source GUI tool **DB Browser for SQLite** (https://sqlitebrowser.org/):
+1. Launch **DB Browser for SQLite**.
+2. Click **Open Database** and navigate to `data/results.db` (or your redirected `-Duarttester.out` path).
+3. Switch to the **Browse Data** tab and select the `results` table to view all recorded exchanges, timestamps, untruncated hex payloads, and `test_case_id` columns.
+4. Switch to the **Execute SQL** tab to run custom analytical queries.
+
+---
+
 ## Redirecting Output Directory (`-Duarttester.out`)
 
 You can redirect where `logs/` and `data/` are written using the `uarttester.out` system property:
 
 ```shell
-java -Duarttester.out=/path/to/output -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar templates/nibble-swap.properties loopback
+# In Windows PowerShell, quote the system property argument:
+java "-Duarttester.out=target/output" -jar target/uart-protocol-tester-1.0-SNAPSHOT.jar templates/nibble-swap.properties loopback
 ```
 When specified:
-- Run logs are written to `/path/to/output/logs/run-YYYY-MM-DD.log`
-- Device logs are written to `/path/to/output/logs/device-YYYY-MM-DD.log`
-- SQLite results are stored in `/path/to/output/data/results.db`
-- `results` and `export` CLI commands also default to `/path/to/output/data/results.db`
+- Run logs are written to `<output>/logs/run-YYYY-MM-DD.log`
+- Device logs are written to `<output>/logs/device-YYYY-MM-DD.log`
+- SQLite results are stored in `<output>/data/results.db`
+- `results`, `sql`, and `export` CLI commands default to `<output>/data/results.db`
 
 ---
 
 ## Exit Codes
 
-- `0`: All array frames completed and passed verification (or `ports`, `results`, `export` succeeded).
+- `0`: All array frames completed and passed verification (or `ports`, `results`, `sql`, `export` succeeded).
 - `1`: Test completed, but at least one array frame failed verification or timed out.
-- `2`: CLI syntax error, invalid template configuration, empty template directory, port open failure, or fatal runtime error.
+- `2`: CLI syntax error, invalid template configuration, empty template directory, SQL write/DDL violation, port open failure, custom verifier exception, or fatal runtime error.
 
 ---
 
@@ -155,7 +182,8 @@ Templates are standard UTF-8 `.properties` files:
 | `expect` | Yes | - | Space-separated hex bytes (`00`–`FF`) or `??` wildcards expected |
 | `verify` | Yes | - | Verifier: `NIBBLE_SWAP`, `EXACT_MATCH`, or custom class FQCN |
 | `device` | No | `NIBBLE_SWAP`| Simulator rule: `NIBBLE_SWAP`, `ECHO`, `ADD:<hex>`, `XOR:<hex>`, `FIXED:<hex>`, `SILENT` |
-| `timeoutMs`| Yes | - | Response timeout per array frame in milliseconds (`> 0`) |
+| `timeoutMs`| Yes | - | Overall response deadline per array frame in milliseconds (`> 0`) |
+| `byteTimeoutMs`| No | `timeoutMs` | Per-byte receive timeout in milliseconds (`> 0`) |
 | `frameStart`| No | None | Optional frame start hex byte (e.g., `AA`) |
 | `frameLength`| No | `false` | When `true`, includes 1-byte payload length in frame wire header |
 | `checksum` | No | `NONE` | Checksum algorithm: `NONE`, `XOR`, `SUM` (modulo 256), or `CRC8` (polynomial 0x07) |
@@ -168,119 +196,81 @@ Templates are standard UTF-8 `.properties` files:
 
 ---
 
-## Log Format & Daily Rotation
+## Log Format & Full Payload Logging
 
-Logs are written simultaneously to console and daily rotated log files:
+Logs are written simultaneously to console and daily rotated UTF-8 log files with immediate flushing:
 - `logs/run-YYYY-MM-DD.log`: Master test runner execution log
 - `logs/device-YYYY-MM-DD.log`: Device simulator event log
 
 ### Line Format
 ```
-YYYY-MM-DD HH:mm:ss.SSS | SOURCE | EVENT   | hex bytes | detail
+YYYY-MM-DD HH:mm:ss.SSS | SOURCE | EVENT   | full hex bytes | detail
 ```
 - `SOURCE`: `TESTER` or `DEVICE`
 - `EVENT`: `SEND`, `RECEIVE`, `RESULT`, `INFO`, `WARN`, `ERROR`
-- `hex bytes`: Byte array formatted in uppercase hex. **For frames larger than 32 bytes, the byte array is truncated before formatting to the first 32 bytes followed by ` ... (N bytes)`** (e.g., `00 01 02 ... 1F ... (100000 bytes)`). Frames $\le 32$ bytes are output in full without truncation.
-- `detail`: Array index, latency measurement, or diagnostic messages.
+- `full hex bytes`: Full byte array formatted in uppercase hex without truncation.
+- `detail`: Array index, test case ID tag `(TC-XX)`, latency measurement, or diagnostic messages.
+
+Example:
+```
+2026-11-23 19:05:26.479 | TESTER | SEND    | 01 02 03 04 | Array 1/3 (TC-01)
+2026-11-23 19:05:26.482 | TESTER | RECEIVE | 10 20 30 40 | Array 1/3 (TC-01)
+2026-11-23 19:05:26.489 | TESTER | RESULT  | 10 20 30 40 | Array 1/3 (TC-01): PASS (1.35 ms)
+```
 
 ---
 
-## Failure Diagnostic Messages
+## Adding a Custom Verifier (`BaseVerifier`)
 
-When a test frame fails, the runner produces specific diagnostic messages across logs, console output, and the SQLite `detail` column:
-
-1. **Timeout (no reply received within deadline):**
-   ```
-   FAIL - timeout: no reply within 500 ms (501.20 ms)
-   ```
-2. **Short Reply (fewer bytes returned than expected wire size):**
-   ```
-   FAIL - short reply: 2 of 4 bytes (110.15 ms)
-   ```
-3. **Bad Frame (framing, delimiter, or checksum error):**
-   ```
-   FAIL - bad frame: Checksum mismatch (2.10 ms)
-   ```
-4. **Content Mismatch (payload verification difference):**
-   ```
-   FAIL - 1 of 4 bytes differ; first at byte 1: expected B1, got B0 (0.45 ms)
-   ```
-   - Skips wildcard (`??`) positions.
-   - Lists up to the first 5 differing 0-based byte positions.
-
----
-
-## Adding a Custom Verifier
-
-To implement a proprietary protocol validation algorithm, create a class implementing `com.bel.uarttester.Verifier`:
+Developers can inherit `BaseVerifier` to implement protocol-specific verification logic. `BaseVerifier` provides a template method validating null inputs and exposes reusable protocol helpers:
 
 ```java
 package com.bel.custom;
 
-import com.bel.uarttester.Verifier;
+import com.bel.uarttester.BaseVerifier;
+import java.util.Arrays;
 
-public class HeaderChecksumVerifier implements Verifier {
+public class HeaderChecksumVerifier extends BaseVerifier {
     @Override
-    public boolean verify(byte[] sent, byte[] received, byte[] expected) {
-        if (received.length < 2) return false;
-        // Example custom check: ensure first byte matches expected and second is 0x00
-        return received[0] == expected[0] && received[1] == 0x00;
+    protected boolean verifyPayload(byte[] sent, byte[] received, byte[] expected) {
+        // Enforce invariants and helper assertions
+        requireMinLength(received, 2, "received");
+        if (!hasHeader(received, (byte) 0xAA)) {
+            return false;
+        }
+        return Arrays.equals(received, expected);
     }
 }
 ```
 
-In your `.properties` template, configure `verify` with the Fully Qualified Class Name (FQCN):
-```properties
-verify=com.bel.custom.HeaderChecksumVerifier
-```
-`TestRunner` dynamically instantiates the custom verifier via reflection at runtime.
+### Compiling and Running External Custom Verifiers
+Because `java -jar` ignores `-cp` on the JVM, invoke external classes using `-cp`:
 
----
+```powershell
+# 1. Compile custom verifier against framework JAR
+javac -cp "target/uart-protocol-tester-1.0-SNAPSHOT.jar" -d custom-classes MyCustomVerifier.java
 
-## Direct JUnit 5 Test Invocation
-
-Developers can integrate UART test templates directly into JUnit 5 test suites by calling `Main.run`:
-
-```java
-package com.bel.custom;
-
-import static org.junit.jupiter.api.Assertions.assertTrue;
-import java.nio.file.Path;
-import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
-import com.bel.uarttester.Main;
-import com.bel.uarttester.Template;
-
-class MyHardwareIntegrationTest {
-    @TempDir
-    Path tempDir;
-
-    @Test
-    void runsTemplateInLoopback() throws Exception {
-        Template t = Template.load("templates/nibble-swap.properties");
-        // Main.run(template, loopback, baseDir)
-        boolean passed = Main.run(t, true, tempDir.toString());
-        assertTrue(passed, "Template execution should pass");
-    }
-}
+# 2. Run Main using -cp (combining JAR and custom classes)
+java -cp "target/uart-protocol-tester-1.0-SNAPSHOT.jar;custom-classes" com.bel.uarttester.Main my-template.properties loopback
 ```
 
 ---
 
 ## SQLite Database Schema
 
-The SQLite database (`data/results.db`) is configured with WAL mode (`PRAGMA journal_mode=WAL;`), automatic schema migration, and transaction batching (commits every 1000 rows and on `close()`):
+The SQLite database (`data/results.db`) is configured with WAL mode (`PRAGMA journal_mode=WAL;`), safe additive schema migration, transaction batching, and full untruncated payload storage:
 
 | Column | Type | Description |
 |:---|:---|:---|
 | `id` | `INTEGER PRIMARY KEY AUTOINCREMENT` | Unique sequence ID |
-| `run_id` | `TEXT` | Unique execution identifier (e.g., `20261119_124930_e754`) |
+| `run_id` | `TEXT` | Unique execution identifier (e.g., `20261123_190526_bc5c`) |
 | `created_at` | `TEXT NOT NULL` | ISO-8601 timestamp |
 | `template` | `TEXT NOT NULL` | Name of the template |
 | `array_no` | `INTEGER NOT NULL` | 1-based index of the array in multi-array test |
-| `sent` | `TEXT NOT NULL` | Transmitted hex bytes (capped at 4096 bytes with ` ... (N bytes)`) |
-| `received` | `TEXT NOT NULL` | Received hex bytes (capped at 4096 bytes with ` ... (N bytes)`) |
-| `expected` | `TEXT NOT NULL` | Expected hex bytes (capped at 4096 bytes with ` ... (N bytes)`) |
+| `test_case_id` | `TEXT DEFAULT ''` | Test case identifier (e.g., `TC-01`, `TC-02`) |
+| `sent` | `TEXT NOT NULL` | Transmitted hex bytes (untruncated) |
+| `received` | `TEXT NOT NULL` | Received hex bytes (untruncated) |
+| `expected` | `TEXT NOT NULL` | Expected hex bytes (untruncated) |
 | `latency_ms` | `REAL DEFAULT 0` | Round-trip latency in milliseconds |
 | `verdict` | `TEXT NOT NULL` | `PASS` or `FAIL` |
 | `detail` | `TEXT DEFAULT ''` | Failure diagnostic string on failure; empty on pass |

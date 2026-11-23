@@ -1,19 +1,24 @@
 package com.bel.uarttester;
 
+import java.util.Arrays;
+
 /**
  * Verifier for the 0A -> A0 rule: each byte's two hex digits (nibbles) swap
- * places.
+ * places. Extends {@link BaseVerifier}.
  */
-public class NibbleSwapVerifier implements Verifier {
+public class NibbleSwapVerifier extends BaseVerifier {
+
     @Override
-    public boolean verify(byte[] sent, byte[] received, byte[] expected) {
-        if (received.length != sent.length)
+    protected boolean verifyPayload(byte[] sent, byte[] received, byte[] expected) {
+        if (received.length != sent.length) {
             return false;
-        for (int i = 0; i < sent.length; i++) {
-            if (received[i] != swap(sent[i]))
-                return false;
         }
-        return java.util.Arrays.equals(received, expected);
+        for (int i = 0; i < sent.length; i++) {
+            if (received[i] != swap(sent[i])) {
+                return false;
+            }
+        }
+        return Arrays.equals(received, expected);
     }
 
     static byte swap(byte b) {

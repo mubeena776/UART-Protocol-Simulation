@@ -21,18 +21,20 @@ class ResultStoreAndExportTest {
     void recordsLatencyAndExportsCsvWithEscaping() throws Exception {
         Path db = tempDir.resolve("test.db");
         try (ResultStore store = new ResultStore(db.toString())) {
-            store.save("my,template", 1, new byte[]{0x0A}, new byte[]{0x0A}, "0A", 1.45, true);
-            store.save("my\"template", 2, new byte[]{0x0B}, new byte[]{0x0C}, "0B", 2.10, false);
+            store.save("my,template", 1, "TC-01", new byte[]{0x0A}, new byte[]{0x0A}, "0A", 1.45, true, "");
+            store.save("my\"template", 2, "TC-02", new byte[]{0x0B}, new byte[]{0x0C}, "0B", 2.10, false, "diff");
         }
 
         // Verify stored latency in SQLite
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + db);
              Statement s = c.createStatement();
-             ResultSet rs = s.executeQuery("SELECT latency_ms FROM results ORDER BY id ASC")) {
+             ResultSet rs = s.executeQuery("SELECT latency_ms, test_case_id FROM results ORDER BY id ASC")) {
             assertTrue(rs.next());
             assertEquals(1.45, rs.getDouble("latency_ms"), 0.001);
+            assertEquals("TC-01", rs.getString("test_case_id"));
             assertTrue(rs.next());
             assertEquals(2.10, rs.getDouble("latency_ms"), 0.001);
+            assertEquals("TC-02", rs.getString("test_case_id"));
         }
 
         // Verify CSV export
@@ -42,15 +44,17 @@ class ResultStoreAndExportTest {
 
         List<String> lines = Files.readAllLines(csv);
         assertEquals(3, lines.size()); // header + 2 rows
-        assertEquals("id,run_id,timestamp,template,array_no,sent,received,expected,latency_ms,verdict,detail", lines.get(0));
+        assertEquals("id,run_id,timestamp,template,array_no,test_case_id,sent,received,expected,latency_ms,verdict,detail", lines.get(0));
 
-        // Check comma escaping (wrapped in quotes)
+        // Check TC-01 and comma escaping (wrapped in quotes)
         assertTrue(lines.get(1).contains("\"my,template\""));
+        assertTrue(lines.get(1).contains("TC-01"));
         assertTrue(lines.get(1).contains("1.45"));
         assertTrue(lines.get(1).contains("PASS"));
 
-        // Check quote escaping (doubled quotes)
+        // Check TC-02 and quote escaping (doubled quotes)
         assertTrue(lines.get(2).contains("\"my\"\"template\""));
+        assertTrue(lines.get(2).contains("TC-02"));
         assertTrue(lines.get(2).contains("2.10"));
         assertTrue(lines.get(2).contains("FAIL"));
     }

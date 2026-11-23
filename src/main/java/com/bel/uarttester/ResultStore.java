@@ -14,7 +14,10 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-/** Saves completed UART array exchanges, latencies, and verdicts to a SQLite database. */
+/**
+ * Saves completed UART array exchanges, latencies, test case IDs, and verdicts to a SQLite database.
+ * Payloads are stored completely without truncation.
+ */
 public class ResultStore implements AutoCloseable {
     private static final DateTimeFormatter RUN_FMT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
     private final Connection db;
@@ -38,10 +41,12 @@ public class ResultStore implements AutoCloseable {
             s.execute("CREATE TABLE IF NOT EXISTS results ("
                     + "id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT DEFAULT '', "
                     + "created_at TEXT NOT NULL, template TEXT NOT NULL, array_no INTEGER NOT NULL, "
+                    + "test_case_id TEXT DEFAULT '', "
                     + "sent TEXT NOT NULL, received TEXT NOT NULL, expected TEXT NOT NULL, "
                     + "latency_ms REAL DEFAULT 0, verdict TEXT NOT NULL, detail TEXT DEFAULT '')");
             ensureColumn(db, "template", "TEXT DEFAULT ''");
             ensureColumn(db, "array_no", "INTEGER DEFAULT 1");
+            ensureColumn(db, "test_case_id", "TEXT DEFAULT ''");
             ensureColumn(db, "latency_ms", "REAL DEFAULT 0");
             ensureColumn(db, "run_id", "TEXT DEFAULT ''");
             ensureColumn(db, "detail", "TEXT DEFAULT ''");
@@ -67,34 +72,21 @@ public class ResultStore implements AutoCloseable {
         }
     }
 
-    static String capHex(String s, int maxBytes) {
-        if (s == null || s.isEmpty()) return "";
-        if (s.contains("...")) return s;
-        String[] parts = s.trim().split("\\s+");
-        if (parts.length <= maxBytes) return s;
-        StringBuilder sb = new StringBuilder(maxBytes * 3 + 32);
-        for (int i = 0; i < maxBytes; i++) {
-            if (i > 0) sb.append(' ');
-            sb.append(parts[i]);
-        }
-        sb.append(" ... (").append(parts.length).append(" bytes)");
-        return sb.toString();
-    }
-
-    public void save(String tpl, int arr, byte[] sent, byte[] rec, String exp, double lat, boolean pass, String detail) throws SQLException {
-        String sql = "INSERT INTO results (run_id, created_at, template, array_no, sent, received, expected, latency_ms, verdict, detail) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+    public void save(String tpl, int arr, String testCaseId, byte[] sent, byte[] rec, String exp, double lat, boolean pass, String detail) throws SQLException {
+        String sql = "INSERT INTO results (run_id, created_at, template, array_no, test_case_id, sent, received, expected, latency_ms, verdict, detail) "
+                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement ps = db.prepareStatement(sql)) {
             ps.setString(1, runId);
             ps.setString(2, LocalDateTime.now().toString());
             ps.setString(3, tpl != null ? tpl : "");
             ps.setInt(4, arr);
-            ps.setString(5, Template.toHex(sent, 4096));
-            ps.setString(6, Template.toHex(rec, 4096));
-            ps.setString(7, capHex(exp, 4096));
-            ps.setDouble(8, lat);
-            ps.setString(9, pass ? "PASS" : "FAIL");
-            ps.setString(10, detail != null ? detail : "");
+            ps.setString(5, testCaseId != null ? testCaseId : String.format("TC-%02d", arr));
+            ps.setString(6, Template.toHex(sent));
+            ps.setString(7, Template.toHex(rec));
+            ps.setString(8, exp != null ? exp : "");
+            ps.setDouble(9, lat);
+            ps.setString(10, pass ? "PASS" : "FAIL");
+            ps.setString(11, detail != null ? detail : "");
             ps.executeUpdate();
         }
         if (++uncommitted >= 1000) {
@@ -103,32 +95,37 @@ public class ResultStore implements AutoCloseable {
         }
     }
 
+    public void save(String tpl, int arr, byte[] sent, byte[] rec, String exp, double lat, boolean pass, String detail) throws SQLException {
+        save(tpl, arr, String.format("TC-%02d", arr), sent, rec, exp, lat, pass, detail);
+    }
+
     public void save(String tpl, int arr, byte[] sent, byte[] rec, String exp, double lat, boolean pass) throws SQLException {
         save(tpl, arr, sent, rec, exp, lat, pass, "");
     }
 
     public void save(String tpl, int arr, byte[] sent, byte[] rec, byte[] exp, boolean pass) throws SQLException {
-        save(tpl, arr, sent, rec, Template.toHex(exp, 4096), 0.0, pass, "");
+        save(tpl, arr, sent, rec, Template.toHex(exp), 0.0, pass, "");
     }
 
     public static void printLastResults(String path, int limit) throws SQLException {
         try (Connection c = DriverManager.getConnection("jdbc:sqlite:" + path);
              Statement s = c.createStatement();
              ResultSet rs = s.executeQuery("SELECT id, COALESCE(run_id, '') AS run_id, created_at, template, array_no, "
+                     + "COALESCE(test_case_id, '') AS test_case_id, "
                      + "sent, received, expected, COALESCE(latency_ms, 0) AS latency_ms, verdict "
                      + "FROM (SELECT * FROM results ORDER BY id DESC LIMIT " + limit + ") ORDER BY id ASC")) {
-            System.out.printf("%-4s | %-20s | %-23s | %-16s | %-8s | %-12s | %-12s | %-12s | %-10s | %-7s%n",
-                    "ID", "RUN_ID", "TIMESTAMP", "TEMPLATE", "ARRAY_NO", "SENT", "RECEIVED", "EXPECTED", "LATENCY_MS", "VERDICT");
-            System.out.println("-----+----------------------+-------------------------+------------------+----------+--------------+--------------+--------------+------------+--------");
+            System.out.printf("%-4s | %-20s | %-23s | %-16s | %-8s | %-7s | %-12s | %-12s | %-12s | %-10s | %-7s%n",
+                    "ID", "RUN_ID", "TIMESTAMP", "TEMPLATE", "ARRAY_NO", "TC_ID", "SENT", "RECEIVED", "EXPECTED", "LATENCY_MS", "VERDICT");
+            System.out.println("-----+----------------------+-------------------------+------------------+----------+---------+--------------+--------------+--------------+------------+--------");
             int count = 0; double min = Double.MAX_VALUE, max = 0.0, sum = 0.0;
             while (rs.next()) {
                 double lat = rs.getDouble("latency_ms");
                 count++; sum += lat;
                 if (lat < min) min = lat;
                 if (lat > max) max = lat;
-                System.out.printf(Locale.US, "%-4d | %-20s | %-23s | %-16s | %-8d | %-12s | %-12s | %-12s | %-10.2f | %-7s%n",
+                System.out.printf(Locale.US, "%-4d | %-20s | %-23s | %-16s | %-8d | %-7s | %-12s | %-12s | %-12s | %-10.2f | %-7s%n",
                         rs.getInt("id"), rs.getString("run_id"), rs.getString("created_at"), rs.getString("template"),
-                        rs.getInt("array_no"), rs.getString("sent"), rs.getString("received"),
+                        rs.getInt("array_no"), rs.getString("test_case_id"), rs.getString("sent"), rs.getString("received"),
                         rs.getString("expected"), lat, rs.getString("verdict"));
             }
             if (count > 0) {

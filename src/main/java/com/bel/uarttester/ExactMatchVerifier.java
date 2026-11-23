@@ -4,10 +4,12 @@ import java.util.Arrays;
 
 /**
  * Verifies that the received array matches expected bytes, supporting wildcard ?? tokens.
+ * Extends {@link BaseVerifier}.
  */
-public class ExactMatchVerifier implements Verifier {
+public class ExactMatchVerifier extends BaseVerifier {
+
     @Override
-    public boolean verify(byte[] sent, byte[] received, byte[] expected) {
+    protected boolean verifyPayload(byte[] sent, byte[] received, byte[] expected) {
         return Arrays.equals(received, expected);
     }
 

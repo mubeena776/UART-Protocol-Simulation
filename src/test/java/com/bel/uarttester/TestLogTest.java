@@ -35,8 +35,8 @@ class TestLogTest {
     }
 
     @Test
-    void truncatesHexOver32Bytes() throws Exception {
-        Path logFile = tempDir.resolve("trunc.log");
+    void logsFullHexPayloadWithoutTruncation() throws Exception {
+        Path logFile = tempDir.resolve("full-log.log");
         byte[] exactly32 = new byte[32];
         byte[] over32 = new byte[35];
         for (int i = 0; i < 35; i++) {
@@ -45,13 +45,14 @@ class TestLogTest {
         }
 
         try (TestLog log = new TestLog(logFile.toString())) {
-            log.log("TESTER", "SEND", exactly32, "full frame");
-            log.log("TESTER", "SEND", over32, "truncated frame");
+            log.log("TESTER", "SEND", exactly32, "32 byte frame");
+            log.log("TESTER", "SEND", over32, "35 byte frame");
         }
 
         List<String> lines = Files.readAllLines(logFile);
         assertFalse(lines.get(0).contains("..."), "32 bytes must not be truncated");
-        assertTrue(lines.get(1).contains(" ... (35 bytes) | truncated frame"), "35 bytes must have truncation suffix");
+        assertFalse(lines.get(1).contains("..."), "35 bytes must not be truncated");
+        assertTrue(lines.get(1).contains("20 21 22 | 35 byte frame"), "Full 35th byte must be present in log output");
     }
 
     @Test
@@ -63,4 +64,3 @@ class TestLogTest {
         assertTrue(devLog.endsWith("device-" + today + ".log"));
     }
 }
-

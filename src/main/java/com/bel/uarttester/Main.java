@@ -4,16 +4,30 @@ import com.fazecast.jSerialComm.SerialPort;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Pattern;
 
 /**
- * CLI entry point for UART tests, batch runs, port listing, result viewing, and
- * CSV export.
+ * CLI entry point for UART tests, batch runs, port listing, result viewing,
+ * CSV export, and read-only SQL querying.
  */
 public class Main {
+    private static final Pattern DISALLOWED_SQL = Pattern.compile(
+            "\\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|VACUUM|REINDEX)\\b",
+            Pattern.CASE_INSENSITIVE);
+
     public static void main(String[] args) {
         String outDir = System.getProperty("uarttester.out", ".");
-        if (args.length < 1 || args.length > 3)
+        if (args.length < 1) {
             usage();
+        }
 
         if ("ports".equalsIgnoreCase(args[0])) {
             SerialPort[] ports = SerialPort.getCommPorts();
@@ -24,8 +38,9 @@ public class Main {
                     System.out.println(p.getSystemPortName() + " - " + p.getDescriptivePortName());
             System.exit(0);
         }
+
         if ("export".equalsIgnoreCase(args[0])) {
-            if (args.length < 2)
+            if (args.length < 2 || args.length > 3)
                 usage();
             Path csv = Paths.get(args[1]);
             Path db = Paths.get(args.length == 3 ? args[2] : Paths.get(outDir, "data", "results.db").toString());
@@ -38,7 +53,10 @@ public class Main {
                 System.exit(2);
             }
         }
+
         if ("results".equalsIgnoreCase(args[0])) {
+            if (args.length > 2)
+                usage();
             String db = args.length >= 2 ? args[1] : Paths.get(outDir, "data", "results.db").toString();
             try {
                 ResultStore.printLastResults(db, 20);
@@ -47,6 +65,15 @@ public class Main {
                 System.err.println("Error reading results: " + e.getMessage());
                 System.exit(2);
             }
+        }
+
+        if ("sql".equalsIgnoreCase(args[0])) {
+            handleSql(args, outDir);
+            System.exit(0);
+        }
+
+        if (args.length > 2) {
+            usage();
         }
 
         boolean loopback = args.length >= 2 && "loopback".equalsIgnoreCase(args[1]);
@@ -78,8 +105,140 @@ public class Main {
         }
     }
 
+    private static void handleSql(String[] args, String outDir) {
+        if (args.length < 2) {
+            System.err.println("Usage: Main sql \"<QUERY>\" [db-path] or Main sql \"<QUERY>\" --db <db-path>");
+            System.exit(2);
+        }
+
+        String query = null;
+        String dbPath = Paths.get(outDir, "data", "results.db").toString();
+
+        if (args.length == 2) {
+            query = args[1];
+        } else if (args.length == 3) {
+            if ("--db".equalsIgnoreCase(args[1])) {
+                query = args[2];
+            } else {
+                query = args[1];
+                dbPath = args[2];
+            }
+        } else if (args.length == 4) {
+            if ("--db".equalsIgnoreCase(args[1])) {
+                dbPath = args[2];
+                query = args[3];
+            } else if ("--db".equalsIgnoreCase(args[2])) {
+                query = args[1];
+                dbPath = args[3];
+            } else {
+                System.err.println("Usage: Main sql \"<QUERY>\" [--db <db-path>]");
+                System.exit(2);
+            }
+        } else {
+            System.err.println("Usage: Main sql \"<QUERY>\" [--db <db-path>]");
+            System.exit(2);
+        }
+
+        try {
+            executeReadOnlySql(query, dbPath);
+        } catch (Exception e) {
+            System.err.println("SQL execution error: " + e.getMessage());
+            System.exit(2);
+        }
+    }
+
+    public static void executeReadOnlySql(String rawQuery, String dbPath) throws SQLException {
+        String cleanQuery = validateReadOnlyQuery(rawQuery);
+        Path path = Paths.get(dbPath);
+        if (!Files.exists(path)) {
+            throw new IllegalArgumentException("Database file does not exist: " + dbPath);
+        }
+
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
+             Statement stmt = conn.createStatement();
+             ResultSet rs = stmt.executeQuery(cleanQuery)) {
+
+            ResultSetMetaData meta = rs.getMetaData();
+            int colCount = meta.getColumnCount();
+            List<String> headers = new ArrayList<>();
+            List<Integer> colWidths = new ArrayList<>();
+
+            for (int i = 1; i <= colCount; i++) {
+                String label = meta.getColumnLabel(i);
+                headers.add(label);
+                colWidths.add(label.length());
+            }
+
+            List<List<String>> rows = new ArrayList<>();
+            while (rs.next()) {
+                List<String> row = new ArrayList<>();
+                for (int i = 1; i <= colCount; i++) {
+                    String val = rs.getString(i);
+                    if (val == null) val = "NULL";
+                    row.add(val);
+                    if (val.length() > colWidths.get(i - 1)) {
+                        colWidths.set(i - 1, val.length());
+                    }
+                }
+                rows.add(row);
+            }
+
+            // Print table header
+            StringBuilder headerLine = new StringBuilder();
+            StringBuilder sepLine = new StringBuilder();
+            for (int i = 0; i < colCount; i++) {
+                if (i > 0) {
+                    headerLine.append(" | ");
+                    sepLine.append("-+-");
+                }
+                headerLine.append(String.format("%-" + colWidths.get(i) + "s", headers.get(i)));
+                sepLine.append("-".repeat(colWidths.get(i)));
+            }
+            System.out.println(headerLine);
+            System.out.println(sepLine);
+
+            // Print rows
+            for (List<String> row : rows) {
+                StringBuilder rowLine = new StringBuilder();
+                for (int i = 0; i < colCount; i++) {
+                    if (i > 0) rowLine.append(" | ");
+                    rowLine.append(String.format("%-" + colWidths.get(i) + "s", row.get(i)));
+                }
+                System.out.println(rowLine);
+            }
+            System.out.println("(" + rows.size() + (rows.size() == 1 ? " row)" : " rows)"));
+        }
+    }
+
+    public static String validateReadOnlyQuery(String rawQuery) {
+        if (rawQuery == null || rawQuery.trim().isEmpty()) {
+            throw new IllegalArgumentException("SQL query cannot be empty");
+        }
+        String q = rawQuery.trim();
+        // Disallow multi-statement injection (semicolon followed by non-whitespace)
+        int semiIdx = q.indexOf(';');
+        if (semiIdx >= 0) {
+            String remainder = q.substring(semiIdx + 1).trim();
+            if (!remainder.isEmpty()) {
+                throw new IllegalArgumentException("Multi-statement queries are strictly disallowed");
+            }
+            q = q.substring(0, semiIdx).trim();
+        }
+
+        if (DISALLOWED_SQL.matcher(q).find()) {
+            throw new IllegalArgumentException("Write and DDL statements are strictly rejected in read-only SQL mode");
+        }
+
+        String upper = q.toUpperCase();
+        if (!upper.startsWith("SELECT") && !upper.startsWith("PRAGMA") && !upper.startsWith("EXPLAIN")) {
+            throw new IllegalArgumentException("Only read-only queries (SELECT, PRAGMA, EXPLAIN) are permitted, got: " + q);
+        }
+
+        return q;
+    }
+
     private static void usage() {
-        System.err.println("Usage: Main <template|dir> [loopback] | ports | results [db] | export <file.csv> [db]");
+        System.err.println("Usage: Main <template|dir> [loopback] | ports | results [db] | export <file.csv> [db] | sql \"<QUERY>\" [--db <db>]");
         System.exit(2);
     }
 

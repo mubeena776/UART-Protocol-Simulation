@@ -14,7 +14,7 @@ public class Template {
     private static final Set<String> CHECKSUMS = Set.of("NONE", "XOR", "SUM", "CRC8");
 
     public final String name, port, parity, verify, device, source, expectDisplay;
-    public final int baud, dataBits, stopBits, arraySize, timeoutMs;
+    public final int baud, dataBits, stopBits, arraySize, timeoutMs, byteTimeoutMs;
     public final byte[] send, expect;
     public final int[] expectPattern; // -1 = wildcard ??
 
@@ -43,6 +43,7 @@ public class Template {
         this.stopBits = allowed(p, "stopBits", Set.of(1, 2));
         this.arraySize = p.containsKey("arraySize") ? posInt(p, "arraySize") : 8;
         this.timeoutMs = posInt(p, "timeoutMs");
+        this.byteTimeoutMs = p.containsKey("byteTimeoutMs") ? posInt(p, "byteTimeoutMs") : this.timeoutMs;
         this.device = checkDev(p.getProperty("device", "NIBBLE_SWAP").trim());
         this.send = parseHex(text(p, "send"), "send");
         this.expectDisplay = text(p, "expect");
