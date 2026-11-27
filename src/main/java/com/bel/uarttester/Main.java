@@ -154,9 +154,12 @@ public class Main {
             throw new IllegalArgumentException("Database file does not exist: " + dbPath);
         }
 
-        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
-             Statement stmt = conn.createStatement();
-             ResultSet rs = stmt.executeQuery(cleanQuery)) {
+        String sqliteUri = Paths.get(dbPath).toAbsolutePath().toUri().toString();
+        try (Connection conn = DriverManager.getConnection("jdbc:sqlite:" + sqliteUri + "?mode=ro");
+             Statement stmt = conn.createStatement()) {
+            try (Statement guard = conn.createStatement()) { guard.execute("PRAGMA query_only=ON"); }
+            stmt.setQueryTimeout(3);
+            try (ResultSet rs = stmt.executeQuery(cleanQuery)) {
 
             ResultSetMetaData meta = rs.getMetaData();
             int colCount = meta.getColumnCount();
@@ -207,6 +210,7 @@ public class Main {
                 System.out.println(rowLine);
             }
             System.out.println("(" + rows.size() + (rows.size() == 1 ? " row)" : " rows)"));
+            }
         }
     }
 
@@ -215,26 +219,28 @@ public class Main {
             throw new IllegalArgumentException("SQL query cannot be empty");
         }
         String q = rawQuery.trim();
-        // Disallow multi-statement injection (semicolon followed by non-whitespace)
+        if (q.contains("--") || q.contains("/*") || q.contains("*/")) {
+            throw new IllegalArgumentException("SQL comments are not permitted in read-only mode");
+        }
         int semiIdx = q.indexOf(';');
         if (semiIdx >= 0) {
-            String remainder = q.substring(semiIdx + 1).trim();
-            if (!remainder.isEmpty()) {
+            if (!q.substring(semiIdx + 1).trim().isEmpty()) {
                 throw new IllegalArgumentException("Multi-statement queries are strictly disallowed");
             }
             q = q.substring(0, semiIdx).trim();
         }
-
-        if (DISALLOWED_SQL.matcher(q).find()) {
-            throw new IllegalArgumentException("Write and DDL statements are strictly rejected in read-only SQL mode");
+        String upper = q.toUpperCase(java.util.Locale.ROOT);
+        if (upper.startsWith("SELECT ")) {
+            // SELECT is executed on a SQLite read-only connection with query_only enabled.
+            return q;
         }
-
-        String upper = q.toUpperCase();
-        if (!upper.startsWith("SELECT") && !upper.startsWith("PRAGMA") && !upper.startsWith("EXPLAIN")) {
-            throw new IllegalArgumentException("Only read-only queries (SELECT, PRAGMA, EXPLAIN) are permitted, got: " + q);
+        if (upper.matches("PRAGMA\\s+(TABLE_INFO|TABLE_XINFO|INDEX_LIST|INDEX_INFO|INDEX_XINFO|FOREIGN_KEY_LIST|DATABASE_LIST|COMPILE_OPTIONS|USER_VERSION)(\\s*\\([^;]*\\))?")) {
+            return q;
         }
-
-        return q;
+        if (upper.matches("EXPLAIN\\s+(QUERY\\s+PLAN\\s+)?SELECT\\s+.*")) {
+            return q;
+        }
+        throw new IllegalArgumentException("Only SELECT, safe introspection PRAGMAs, and EXPLAIN SELECT are permitted");
     }
 
     private static void usage() {

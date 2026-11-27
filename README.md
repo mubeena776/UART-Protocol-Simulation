@@ -285,3 +285,55 @@ Indexes:
 
 - **Loopback Simulation vs. Hardware UART**: `LoopbackUartPort` provides thread-safe, in-memory queue transport with optional baud-rate bit delay timing. However, it operates in-process and does not model physical electrical signal characteristics such as bus noise, line reflections, voltage drop, start/stop bit skew, or hardware buffer overruns.
 - **Real Serial Port Testing**: Hardware serial port support is fully implemented using `SerialUartPort` via `jSerialComm`. However, in this development and CI container environment, real physical serial hardware and virtual serial port drivers are unavailable, so serial port communication is validated via unit mocks and loopback simulation.
+
+
+---
+
+## Full-Stack Web Console
+
+The repository includes a React + TypeScript web interface backed by the existing Java UART engine.
+
+### Requirements
+- Java 17+
+- Maven 3.8+
+- Node.js 18+ and npm
+
+### Start on Windows
+1. Build the Java application from the repository root:
+   ```powershell
+   mvn clean test package
+   ```
+2. Start the local API in a terminal:
+   ```powershell
+   .\start-api.bat
+   ```
+3. In a second terminal, start the React application:
+   ```powershell
+   .\start-frontend.bat
+   ```
+4. Open the Vite URL shown in the terminal (normally `http://127.0.0.1:5173`).
+
+### Start manually
+Terminal 1 (repository root):
+```shell
+mvn clean package
+java -cp target/uart-protocol-tester-1.0-SNAPSHOT.jar com.bel.uarttester.ApiServer 8765
+```
+Terminal 2:
+```shell
+cd frontend
+npm install
+npm run dev
+```
+
+### Web console features
+- Overview with persisted execution metrics, recent records, detected serial ports and quick-run.
+- Run tests through loopback simulation or a configured serial port.
+- Create and edit `.properties` templates with validation by the Java `Template` loader.
+- Browse SQLite results and export CSV.
+- Execute bounded read-only SQL queries.
+- Inspect recent communication logs and asynchronous run status.
+
+The API binds only to `127.0.0.1:8765`. The frontend development server proxies `/api` requests to it. Loopback mode requires no UART adapter. All UART framing, simulation and PASS/FAIL decisions remain in the Java backend.
+
+See `FRONTEND_IMPLEMENTATION_REPORT.md` and `FINAL_BEL_VERIFICATION_REPORT.md` for implementation and verification details.
